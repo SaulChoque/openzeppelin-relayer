@@ -43,6 +43,19 @@ describe('PluginAPI', () => {
     jest.restoreAllMocks();
   });
 
+  function respondToLegacySend() {
+    const { requestId } = JSON.parse(mockWrite.mock.calls[0][0]);
+    const response = {
+      requestId,
+      result: { id: 'tx-123', relayer_id: 'test-relayer', status: 'pending' },
+      error: null,
+    };
+    const dataHandler = (mockSocket.on as jest.Mock).mock.calls.find(([event]) => event === 'data')?.[1];
+    expect(dataHandler).toBeDefined();
+    dataHandler(Buffer.from(JSON.stringify(response) + '\n'));
+    return response.result;
+  }
+
   describe('constructor', () => {
     it('should create socket connection with provided path', () => {
       pluginAPI = new DefaultPluginAPI('/tmp/test.sock');
@@ -102,6 +115,7 @@ describe('PluginAPI', () => {
         expect.stringMatching(/{"requestId":"[^"]+","relayerId":"test-relayer","method":"sendTransaction","payload":/),
         expect.any(Function)
       );
+      await expect(promise).resolves.toEqual(respondToLegacySend());
     });
 
     it('should add pending request to map', async () => {
@@ -116,6 +130,7 @@ describe('PluginAPI', () => {
       const promise = pluginAPI._send('test-relayer', 'sendTransaction', payload);
 
       expect(pluginAPI.pending.size).toBe(1);
+      await expect(promise).resolves.toEqual(respondToLegacySend());
     });
 
     it('should resolve when response is received', async () => {
@@ -211,6 +226,7 @@ describe('PluginAPI', () => {
       await new Promise(resolve => setTimeout(resolve, 0));
 
       expect(mockWrite).toHaveBeenCalled();
+      await expect(promise).resolves.toEqual(respondToLegacySend());
     });
 
     it('should throw error if write callback returns error', async () => {
@@ -280,6 +296,67 @@ describe('PluginAPI', () => {
         expect.stringContaining('"method":"sendTransaction"'),
         expect.any(Function)
       );
+
+      await expect(promise).resolves.toMatchObject(respondToLegacySend());
+    });
+
+    it('forwards idempotencyKey on sendTransaction', async () => {
+      (pluginAPI as any)._httpRequestId = 'http-req-1';
+      (pluginAPI as any)._registered = true;
+
+      const relayer = pluginAPI.useRelayer('test-relayer');
+      const promise = relayer.sendTransaction(
+        { to: '0x1', value: 0, data: '0x', gas_limit: 21000, speed: Speed.FAST },
+        { idempotencyKey: 'aa:0xabc' },
+      );
+
+      const writtenMessage = mockWrite.mock.calls[0][0];
+      const messageObj = JSON.parse(writtenMessage);
+      expect(messageObj.idempotency_key).toBe('aa:0xabc');
+
+      const requestId = messageObj.request_id;
+      const response = {
+        type: 'api_response',
+        request_id: requestId,
+        result: { id: 'tx-123', relayer_id: 'test-relayer', status: 'pending' },
+        error: null,
+      };
+
+      // @ts-expect-error: test code, type mismatch is not relevant
+      const dataHandler = mockSocket.on.mock.calls.find(call => call[0] === 'data')?.[1];
+      if (dataHandler) {
+        (dataHandler as (buf: Buffer) => void)(Buffer.from(JSON.stringify(response) + '\n'));
+      }
+
+      await promise;
+    });
+
+    it('forwards an explicitly empty idempotencyKey for host validation', async () => {
+      (pluginAPI as any)._httpRequestId = 'http-req-1';
+      (pluginAPI as any)._registered = true;
+
+      const relayer = pluginAPI.useRelayer('test-relayer');
+      const promise = relayer.sendTransaction(
+        { to: '0x1', value: 0, data: '0x', gas_limit: 21000, speed: Speed.FAST },
+        { idempotencyKey: '' },
+      );
+
+      const messageObj = JSON.parse(mockWrite.mock.calls[0][0]);
+      expect(messageObj).toHaveProperty('idempotency_key', '');
+
+      const response = {
+        type: 'api_response',
+        request_id: messageObj.request_id,
+        result: null,
+        error: 'Invalid Idempotency-Key header',
+      };
+      // @ts-expect-error: test code, type mismatch is not relevant
+      const dataHandler = mockSocket.on.mock.calls.find(call => call[0] === 'data')?.[1];
+      if (dataHandler) {
+        (dataHandler as (buf: Buffer) => void)(Buffer.from(JSON.stringify(response) + '\n'));
+      }
+
+      await expect(promise).rejects.toThrow(/Invalid Idempotency-Key/);
     });
   });
 });

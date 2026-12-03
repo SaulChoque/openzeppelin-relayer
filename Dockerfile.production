@@ -1,3 +1,10 @@
+# Floor for the system trust store. 20260909-r3 distrusts the compromised
+# eMudhra intermediates (https://emudhra.we-have-a-problem.com). apk fails the
+# build if it cannot satisfy the floor, and changing it invalidates cached layers.
+ARG MIN_CA_CERTIFICATES_BUNDLE_VERSION=20260909-r3
+# Node.js 24.22.1 is the first 24.x that rejects the compromised eMudhra intermediates.
+ARG MIN_NODEJS_VERSION=24.22.1
+
 # Base image
 # Rustc v1.93.0 minimum (MSRV, see rust-version in Cargo.toml)
 # The digest needs to be updated everytime the minimum version is changed, and if the version is above 1.93.0
@@ -25,7 +32,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     fi
 
 # Setting up build directories
-FROM cgr.dev/chainguard/wolfi-base@sha256:0a8fd427de5882aed77471b0a432c3675eda6b6a0ae952b5d640b46da628cdbe
+FROM cgr.dev/chainguard/wolfi-base@sha256:81211e15a86ea1d5357f284482af45730c51de45eaf10ad9ce205d6bfc2df323
 
 WORKDIR /app
 COPY --from=base --chown=nonroot:nonroot /usr/app/bin/openzeppelin-relayer /app/openzeppelin-relayer
@@ -34,9 +41,10 @@ COPY --from=base --chown=nonroot:nonroot /usr/app/bin/openzeppelin-relayer /app/
 COPY --from=base /usr/lib/libssl.so.* /usr/lib/
 COPY --from=base /usr/lib/libcrypto.so.* /usr/lib/
 
-ARG NODE_VERSION=20.19
+ARG MIN_NODEJS_VERSION
+ARG MIN_CA_CERTIFICATES_BUNDLE_VERSION
 USER root
-RUN apk add --no-cache nodejs=~${NODE_VERSION} npm
+RUN apk add --no-cache "ca-certificates-bundle>=${MIN_CA_CERTIFICATES_BUNDLE_VERSION}" "nodejs-24>=${MIN_NODEJS_VERSION}" npm
 # Validate the loader closure without running main (and starting queue workers).
 RUN LD_TRACE_LOADED_OBJECTS=1 /app/openzeppelin-relayer > /tmp/relayer-libs \
  && ! grep -q 'not found' /tmp/relayer-libs \
